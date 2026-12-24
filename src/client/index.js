@@ -22,15 +22,15 @@ import { CSS } from './styles.js'
 
 /** Services this half needs; the plugin stays parked without them.
  *
- * `remote.session` is its own service: the generated Session Remote namespace is
- * a nested Cordis service under `remote`, and reading it without declaring it
- * fails with "cannot get property without inject". The same applies to
- * `remote.directoryPicker`. */
+ * `remote.desktopFiles` is its own service: the generated Desktop Files Remote
+ * namespace is a nested Cordis service under `remote`, and reading it without
+ * declaring it fails with "cannot get property without inject". The same applies
+ * to `remote.directoryPicker`. */
 export const inject = [
   'slots',
   'locale',
   'remote',
-  'remote.session',
+  'remote.desktopFiles',
   'remote.directoryPicker',
   'sessions',
   'sidebarRight',
@@ -159,15 +159,19 @@ export function apply(ctx) {
 
   /**
    * Reveal one path in the operating system's file manager through the
-   * deployment's own Session Remote, which is the only supported channel.
+   * deployment's own Desktop Files Remote, which is the only supported channel.
+   *
+   * This used to call `remote.session.openWorkspacePath`, a Session Remote
+   * method that the running harness no longer provides — every reveal was
+   * refused, so the menu row was permanently disabled.
    *
    * @param {string} path - absolute path.
    * @returns {Promise<boolean>} whether the host accepted it.
    */
   const reveal = async (path) => {
-    const session = ctx.get('remote.session')
-    if (session?.openWorkspacePath === undefined) return false
-    const result = await session.openWorkspacePath({ path, action: 'reveal' })
+    const desktop = ctx.get('remote.desktopFiles')
+    if (desktop?.open === undefined) return false
+    const result = await desktop.open({ path, action: 'reveal' })
     return result?.ok === true
   }
 
@@ -247,7 +251,7 @@ export function apply(ctx) {
    * Whether the deployment can reveal a path in a file manager.
    *
    * The answer is a property of the serving host, read once per page from the
-   * Session Remote that owns the gesture.
+   * Desktop Files Remote that owns the gesture.
    *
    * @returns {Promise<boolean>} whether reveal is available.
    */
@@ -255,8 +259,14 @@ export function apply(ctx) {
   const canReveal = async () => {
     if (revealAvailable !== undefined) return revealAvailable
     try {
-      const session = ctx.get('remote.session')
-      const result = await session?.canOpenWorkspacePath?.()
+      const desktop = ctx.get('remote.desktopFiles')
+      if (typeof desktop?.canOpen !== 'function') {
+        // No desktop carrier at all: answer "no" instead of leaving the menu
+        // row in its unprobed state forever.
+        revealAvailable = false
+        return revealAvailable
+      }
+      const result = await desktop.canOpen()
       revealAvailable = result?.ok === true && result.value === true
     } catch {
       revealAvailable = false

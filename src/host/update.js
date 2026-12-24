@@ -37,10 +37,17 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { FAILURE_CODES } from './contract.js'
 
-/** GitHub repository this plugin is published from. */
+/**
+ * The GitHub repository this plugin is published from, as a fallback.
+ *
+ * The authoritative value is the `repository` field of this package's own
+ * `package.json`, read at check time: the plugin is installed from a fork, and
+ * a hard-coded upstream would compare the installed version against the wrong
+ * project (and, for a fork with no releases, against nothing at all).
+ */
 export const GITHUB_REPO = 'badwoo/dsh-file-extension'
 
-/** The git installation spec the plugin is normally installed with. */
+/** The git installation spec used when no manifest repository is readable. */
 export const GITHUB_SPEC = `github:${GITHUB_REPO}`
 
 /** The dependency key this plugin occupies in the owning profile. */
@@ -216,6 +223,50 @@ async function readInstalledVersion() {
 }
 
 /**
+ * Read this package's own manifest, first readable candidate first.
+ *
+ * @returns {Promise<object | null>} the parsed manifest, or null when none of
+ *   the candidate layouts could be read.
+ */
+async function readInstalledManifest() {
+  for (const path of packageJsonCandidates()) {
+    try {
+      const parsed = JSON.parse(await readFile(path, 'utf8'))
+      if (parsed !== null && typeof parsed === 'object') return parsed
+    } catch {
+      // A missing or malformed candidate is not fatal: try the next layout.
+    }
+  }
+  return null
+}
+
+/**
+ * Resolve the `owner/name` GitHub repository this installed copy comes from.
+ *
+ * The manifest's `repository` field is authoritative because the plugin can be
+ * installed from a fork: a hard-coded upstream would ask about a different
+ * project than the one actually running. `repository` may be a string or the
+ * `{ url }` object npm normalises to, and both `git+https://…`, `git://…` and a
+ * bare `owner/name` are accepted.
+ *
+ * @param {object | null} manifest - the parsed manifest, when one was read.
+ * @returns {string} the `owner/name` repository, or {@link GITHUB_REPO}.
+ */
+function resolveRepo(manifest) {
+  const raw = manifest?.repository
+  const url = typeof raw === 'string' ? raw : (typeof raw?.url === 'string' ? raw.url : '')
+  if (url === '') return GITHUB_REPO
+  const match = /github\.com[/:]([^/]+)\/([^/#?]+?)(?:\.git)?(?:[#?].*)?$/i.exec(url.trim())
+  if (match === null) {
+    // A bare `owner/name` shorthand is also a valid repository value.
+    const short = /^([\w.-]+)\/([\w.-]+)$/.exec(url.trim())
+    if (short === null) return GITHUB_REPO
+    return `${short[1]}/${short[2]}`
+  }
+  return `${match[1]}/${match[2]}`
+}
+
+/**
  * Walk up from a package manifest to the nearest owning `dsh-profile-*`
  * manifest, which is the profile whose lockfile pins this install.
  *
@@ -282,16 +333,18 @@ function resolveProfileName(ctx) {
  * useful than handing over a command that will fail.
  *
  * @param {object} [ctx] - owning Cordis context, when one was supplied.
+ * @param {string} [repo] - the `owner/name` repository to install from.
  * @returns {{ profileName: string | null, manualCommand: string, appManaged: boolean, manualCommandUsable: boolean }} the hand-off facts.
  */
-function manualHandoff(ctx) {
+function manualHandoff(ctx, repo = GITHUB_REPO) {
   const profileName = resolveProfileName(ctx)
   const usable = profileName !== null && profileName !== 'desktop'
+  const spec = `github:${repo}`
   return {
     profileName,
     manualCommand: profileName === null
-      ? `dsh plugin --profile <profile> add ${GITHUB_SPEC}`
-      : `dsh plugin --profile ${profileName} add ${GITHUB_SPEC}`,
+      ? `dsh plugin --profile <profile> add ${spec}`
+      : `dsh plugin --profile ${profileName} add ${spec}`,
     appManaged: profileName === 'desktop',
     manualCommandUsable: usable,
   }
@@ -528,9 +581,9 @@ async function fetchJsonWithFetch(url, fetchImpl, timeoutMs) {
  * @returns {Promise<{ latest: string, source: 'release' | 'tag', releaseUrl: string | null, notes: string | null, publishedAt: string | null }>} the newest version.
  * @throws {Error} on any network, HTTP, or parse failure.
  */
-async function fetchLatestRelease(fetchImpl, timeoutMs) {
+async function fetchLatestRelease(fetchImpl, timeoutMs, repo = GITHUB_REPO) {
   try {
-    const { body } = await fetchJson(`${GITHUB_API}/repos/${GITHUB_REPO}/releases/latest`, fetchImpl, timeoutMs)
+    const { body } = await fetchJson(`${GITHUB_API}/repos/${repo}/releases/latest`, fetchImpl, timeoutMs)
     const tag = typeof body?.tag_name === 'string' ? body.tag_name : null
     if (tag === null || tag === '') throw new Error('the latest release reported no tag_name')
     const notes = typeof body?.body === 'string' && body.body !== ''
@@ -539,7 +592,7 @@ async function fetchLatestRelease(fetchImpl, timeoutMs) {
     return {
       latest: tag.replace(/^v/i, ''),
       source: 'release',
-      releaseUrl: typeof body?.html_url === 'string' ? body.html_url : `https://github.com/${GITHUB_REPO}/releases/tag/${tag}`,
+      releaseUrl: typeof body?.html_url === 'string' ? body.html_url : `https://github.com/${repo}/releases/tag/${tag}`,
       notes,
       publishedAt: typeof body?.published_at === 'string' ? body.published_at : null,
     }
@@ -548,13 +601,41 @@ async function fetchLatestRelease(fetchImpl, timeoutMs) {
     // failure belongs to the caller, which reports it as unavailable.
     if (error?.status !== 404) throw error
   }
-  const { body } = await fetchJson(`${GITHUB_API}/repos/${GITHUB_REPO}/tags?per_page=1`, fetchImpl, timeoutMs)
-  const tag = Array.isArray(body) && typeof body[0]?.name === 'string' ? body[0].name : null
-  if (tag === null || tag === '') throw new Error('the repository has no releases and no tags')
+  try {
+    const { body } = await fetchJson(`${GITHUB_API}/repos/${repo}/tags?per_page=1`, fetchImpl, timeoutMs)
+    const tag = Array.isArray(body) && typeof body[0]?.name === 'string' ? body[0].name : null
+    if (tag === null || tag === '') throw new Error('the repository has no releases and no tags')
+    return {
+      latest: tag.replace(/^v/i, ''),
+      source: 'tag',
+      releaseUrl: `https://github.com/${repo}/releases/tag/${tag}`,
+      notes: null,
+      publishedAt: null,
+    }
+  } catch (error) {
+    // A repository can also have neither releases nor tags — which is the
+    // normal state of a fork that is kept current by pushing to its default
+    // branch. An empty tag list answered 200 with `[]`, so it is not a 404 and
+    // must be handled here rather than left to fail as "unavailable".
+    if (error?.status === 401 || error?.status === 403 || error?.status === 429) throw error
+    if (error?.status !== undefined && error.status !== 404) throw error
+  }
+  // Last resort: the manifest on the default branch. It is exactly the file the
+  // check compares against, so it answers "which version is published" even
+  // when the repository publishes neither a release nor a tag.
+  const { body } = await fetchJson(
+    `https://raw.githubusercontent.com/${repo}/HEAD/package.json`,
+    fetchImpl,
+    timeoutMs,
+  )
+  const version = typeof body?.version === 'string' ? body.version : null
+  if (version === null || version === '') {
+    throw new Error('the repository publishes no release, no tag, and no readable package.json version')
+  }
   return {
-    latest: tag.replace(/^v/i, ''),
-    source: 'tag',
-    releaseUrl: `https://github.com/${GITHUB_REPO}/releases/tag/${tag}`,
+    latest: version.replace(/^v/i, ''),
+    source: 'manifest',
+    releaseUrl: `https://github.com/${repo}`,
     notes: null,
     publishedAt: null,
   }
@@ -637,9 +718,10 @@ export async function checkForUpdate(options = {}) {
     }
   }
 
+  const manifest = await readInstalledManifest()
   const current = typeof options.current === 'string' && options.current !== ''
     ? options.current
-    : await readInstalledVersion()
+    : (typeof manifest?.version === 'string' && manifest.version !== '' ? manifest.version : null)
   if (current === null) {
     return failure(
       FAILURE_CODES.updateFailed,
@@ -649,7 +731,9 @@ export async function checkForUpdate(options = {}) {
 
   let newest
   try {
-    newest = await fetchLatestRelease(fetchImpl, timeoutMs)
+    // Ask about the repository this copy actually came from, not a hard-coded
+    // upstream: the plugin is commonly installed from a fork.
+    newest = await fetchLatestRelease(fetchImpl, timeoutMs, resolveRepo(manifest))
   } catch (error) {
     // `current` rides along on a failed check so the caller can still show the
     // installed version beside the reason GitHub could not be reached.
@@ -734,8 +818,12 @@ function changeResultCode(result) {
  *   `manualCommand`, `profileName`, `manualCommandUsable`.
  */
 export async function applyUpdate(ctx, options = {}) {
-  const spec = typeof options.spec === 'string' && options.spec !== '' ? options.spec : GITHUB_SPEC
-  const handoff = manualHandoff(ctx)
+  // Default the install spec to the repository this copy came from, so an
+  // "update" reinstalls the same project rather than a hard-coded upstream.
+  const manifest = await readInstalledManifest()
+  const repo = resolveRepo(manifest)
+  const spec = typeof options.spec === 'string' && options.spec !== '' ? options.spec : `github:${repo}`
+  const handoff = manualHandoff(ctx, repo)
   const before = typeof options.current === 'string' && options.current !== ''
     ? options.current
     : await readInstalledVersion()

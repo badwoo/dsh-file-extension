@@ -7,7 +7,7 @@
 浮现一键 **@** 按钮，删除默认移入**操作系统回收站**而不是直接销毁文件。文件与文件夹可以
 与电脑上的其他位置**双向复制粘贴**。
 
-> **状态：** 已在 dsh `0.2.2-rc.1`（Windows 11，网页版与桌面版）实机验证。见[兼容性](#兼容性)。
+> **状态：** 已在 dsh `0.3.0-rc.4`（Windows 11，网页版与桌面版）实机验证。见[兼容性](#兼容性)。
 
 ## 菜单长什么样
 
@@ -138,7 +138,7 @@
 ## 安装
 
 ```bash
-dsh plugin --profile web add github:badwoo/dsh-file-extension
+dsh plugin --profile web add github:Huziyang520/dsh-file-extension
 ```
 
 随后重启 harness，并在浏览器中硬刷新（`Ctrl+Shift+R`）。
@@ -150,7 +150,7 @@ dsh plugin --profile web add github:badwoo/dsh-file-extension
 ### 从本地目录安装
 
 ```bash
-git clone https://github.com/badwoo/dsh-file-extension.git
+git clone https://github.com/Huziyang520/dsh-file-extension.git
 cd dsh-file-extension
 dsh plugin --profile web add "$(pwd)"
 ```
@@ -183,8 +183,9 @@ curl -i http://127.0.0.1:端口/api/dsh-file-extension/capabilities   # 404
 
 | dsh 版本 | 桌面版（Electron） | 网页版 | 说明 |
 |---|---|---|---|
-| `0.2.2-rc.1` | ✅ 已验证 | ✅ 已验证 | Windows 11；本版本的目标版本，浏览器 E2E 全绿 |
-| `0.2.1-rc.2` | ✅ 已验证 | ✅ 已验证 | 上一版本的目标版本 |
+| `0.3.0-rc.4` | ✅ 已验证 | ✅ 已验证 | Windows 11；本版本的目标版本，实机全绿 |
+| `0.2.2-rc.1` | ✅ 已验证 | ✅ 已验证 | 上一代目标版本，浏览器 E2E 全绿 |
+| `0.2.1-rc.2` | ✅ 已验证 | ✅ 已验证 | 更早的目标版本 |
 | 其他 `0.2.x` | ⚠️ 预期可用 | ⚠️ 预期可用 | 依赖下表中的 `data-files-*` 行属性 |
 
 插件只从官方界面读取三个属性。若未来版本改名，菜单与悬停按钮会**静默失效而不是报错**，
@@ -203,6 +204,11 @@ curl -i http://127.0.0.1:端口/api/dsh-file-extension/capabilities   # 404
 > 并新增了官方的 `contextMenus` 服务。插件不依赖前者（根路径取自容器），
 > 也因此不受影响；后者是可选的替代路径，插件目前仍使用自绘菜单，
 > 因为自绘菜单不引入对新服务的硬依赖，在 `0.2.1` 上也能工作。
+
+> **`0.3` 的适配要点：** 该版本把「在文件管理器中显示」统一到 `desktopFiles` Remote
+> （`canOpen` / `open`），Session Remote 上已无 `openWorkspacePath`；Connection
+> 服务也不再提供 `requestRejection`，鉴权改由 web server 的 `webserver/authorize`
+> 准入链路负责。本版本已按这两点改造，因此不再依赖任何已移除的 API。
 
 ---
 
@@ -250,8 +256,14 @@ curl -i http://127.0.0.1:端口/api/dsh-file-extension/capabilities   # 404
 3. **回收站在宿主侧。** 删除发生在运行宿主进程的机器上，不是运行浏览器的机器。
 4. **下载上限。** 浏览器下载降级默认拒绝超过 32 MiB 的文件（插件配置项
    `maxDownloadBytes`）。
-5. **显示功能依赖 `open-in-app`。** 若某部署未挂载 `session.openWorkspacePath`
-   这个 Remote，「在文件资源管理器中显示」会保持置灰。
+5. **显示功能依赖 `desktopFiles` Remote。** 插件通过
+   `remote.desktopFiles.canOpen()` / `remote.desktopFiles.open({ action: 'reveal' })`
+   请求宿主把路径交给系统文件管理器。若某部署没有桌面载体（`canOpen` 不存在或
+   返回 `false`），「在文件资源管理器中显示」会保持置灰。
+
+   > 旧版本调用的是 `remote.session.openWorkspacePath`，该方法在当前 harness 的
+   > Session Remote 中已不存在（只有 `session/*` 那批会话方法）。调用必然被拒，
+   > 于是该菜单项永久置灰——这正是「在文件资源管理器中显示」始终不可用的原因。
 6. **极小概率竞态。** 宿主会拒绝覆盖已存在的目标，但在检查与写入之间新建的文件仍可能
    被系统级复制覆盖。这与任何保存对话框的窗口期相同。
 7. **检查更新需要能直连 GitHub。** 若宿主机器有 TLS 拦截代理（企业网络常见），
@@ -322,8 +334,14 @@ dsh --profile web --dump-config | grep -A2 "dsh-file-extension"
 | 样式表 | 一个 `<style data-plugin="dsh-file-extension">` | 卸载即移除 |
 | 语言词典 | `ctx.locale.register` | 卸载即移除 |
 
-每条路由都用 `ctx.connection.requestRejection` 鉴权，因此插件路由与官方路由同样受保护：
-未鉴权请求返回 `401`。
+路由**不自行鉴权**：注册时省略 `auth`，即采用 web server 的 `required` 默认策略，
+由 `webserver/authorize` 链路（Connection 插件的凭据校验器）判定，未通过时由服务器
+自己返回 `401`/`403`。插件路由因此与官方路由同样受保护，而无需重复实现鉴权。
+
+> 旧版本用 `ctx.connection.requestRejection(req)` 自行鉴权。该方法在当前 harness 的
+> Connection 服务上**已不存在**，调用抛出后被插件自己的 `catch` 变成 `403`，于是
+> **每一个**插件路由都恒定失败（菜单动作、检查更新全部不可用）。现在改用服务器的
+> 默认准入策略，这条重复鉴权的死路被彻底移除。
 
 ---
 
@@ -342,10 +360,10 @@ node build.mjs       # src/ -> lib/
 
 ```
 src/host/
-  index.js       apply()、Config、HTTP 路由、鉴权
+  index.js       apply()、Config、HTTP 路由（准入交由 web server）
   contract.js    共享错误码、文件名校验、副本命名
   fsops.js       stat / rename / create / remove / copy / download
-  update.js      检查更新（GitHub Release + 语义化版本比较）与 pluginManager 委托更新
+  update.js      检查更新（版本取自包自身 repository，Release / Tag / 清单三级回落）
   trash.js       各平台回收站 + 永久删除降级
 src/client/
   index.js       inject、apply、slot 注册、服务接线、引用 chip 写入

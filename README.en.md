@@ -9,7 +9,7 @@ one-click **@** button, and delete into the operating system's recycle bin
 instead of destroying files. Files and folders copy **both ways** between the
 tree and anywhere else on the computer.
 
-> **Status:** verified on dsh `0.2.2-rc.1` (Windows 11, Web and Desktop). See
+> **Status:** verified on dsh `0.3.0-rc.4` (Windows 11, Web and Desktop). See
 > [Compatibility](#compatibility).
 
 ## What the menu looks like
@@ -141,7 +141,7 @@ rather than claiming everything worked.
 ## Install
 
 ```bash
-dsh plugin --profile web add github:badwoo/dsh-file-extension
+dsh plugin --profile web add github:Huziyang520/dsh-file-extension
 ```
 
 Then restart the harness and hard-refresh the browser (`Ctrl+Shift+R`).
@@ -154,7 +154,7 @@ profile's `package.json` and `dsh.profile.bundles` and restart the app.
 ### From a local checkout
 
 ```bash
-git clone https://github.com/badwoo/dsh-file-extension.git
+git clone https://github.com/Huziyang520/dsh-file-extension.git
 cd dsh-file-extension
 dsh plugin --profile web add "$(pwd)"
 ```
@@ -180,8 +180,9 @@ that `/api/dsh-file-extension/capabilities` returns `404`.
 
 | dsh version | Desktop (Electron) | Web | Notes |
 |---|---|---|---|
-| `0.2.2-rc.1` | ✅ verified | ✅ verified | Windows 11; this release's target, browser E2E fully green |
-| `0.2.1-rc.2` | ✅ verified | ✅ verified | the previous release's target |
+| `0.3.0-rc.4` | ✅ verified | ✅ verified | Windows 11; this release's target, tested on a live instance |
+| `0.2.2-rc.1` | ✅ verified | ✅ verified | the previous generation's target, browser E2E fully green |
+| `0.2.1-rc.2` | ✅ verified | ✅ verified | an earlier target |
 | other `0.2.x` | ⚠️ expected | ⚠️ expected | Depends on the `data-files-*` row attributes below |
 
 The plugin reads three attributes from the official UI. If a future dsh release
@@ -260,8 +261,15 @@ second explicit confirmation.
    process, not the machine running the browser.
 4. **Browser download cap.** The download fallback refuses files above 32 MiB by
    default (`maxDownloadBytes` in the plugin config).
-5. **`open-in-app` is required for reveal.** If a deployment omits the
-   `session.openWorkspacePath` Remote, the reveal row stays disabled.
+5. **Reveal needs the `desktopFiles` Remote.** The plugin asks the host through
+   `remote.desktopFiles.canOpen()` and `remote.desktopFiles.open({ action: 'reveal' })`.
+   If a deployment has no desktop carrier (`canOpen` missing or `false`), the
+   reveal row stays disabled.
+
+   > An earlier version called `remote.session.openWorkspacePath`, which no longer
+   > exists on the Session Remote (it exposes only `session/*` verbs). The call was
+   > always refused, so that menu row was permanently disabled — the actual reason
+   > "Reveal in File Manager" never worked.
 6. **Two files can race.** The Host refuses to overwrite an existing target, but
    a file created between the check and the write can still be replaced by the
    OS-level copy. This is the same window every save dialog has.
@@ -339,9 +347,17 @@ dsh --profile web --dump-config | grep -A2 "dsh-file-extension"
 | Stylesheet | one `<style data-plugin="dsh-file-extension">` | removed on unload |
 | Locale dictionaries | `ctx.locale.register` | removed on unload |
 
-Every route is authenticated with `ctx.connection.requestRejection`, so a plugin
-route is exactly as protected as an official one — an unauthenticated request
-gets `401`.
+Routes do **not** authenticate themselves: a registration that omits `auth`
+defaults to the web server's `required` policy, decided by the
+`webserver/authorize` chain (the Connection plugin's credential verifier), and the
+server answers `401`/`403` itself otherwise. Plugin routes are therefore exactly
+as protected as official ones, without duplicating authentication.
+
+> An earlier version called `ctx.connection.requestRejection(req)`. That method
+> no longer exists on the Connection service, so the call threw and the plugin's
+> own catch-all turned it into `403` — every plugin route failed constantly
+> (menu actions and the update check included). It now relies on the server's
+> default admission policy instead.
 
 ---
 
@@ -361,9 +377,11 @@ left external.
 
 ```
 src/host/
-  index.js       apply(), Config, HTTP routes, auth
+  index.js       apply(), Config, HTTP routes (admission left to the web server)
   contract.js    shared codes, name validation, copy-name helper
   fsops.js       stat / rename / remove / copy / download
+  update.js      update check (repository read from the manifest, with release /
+                 tag / manifest fallback), applying through pluginManager
   trash.js       per-platform recycle bin + permanent fallback
 src/client/
   index.js       inject, apply, slot registration, service wiring

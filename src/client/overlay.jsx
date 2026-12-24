@@ -42,7 +42,10 @@ function useRowBox(path, revision) {
         setBox(null)
         return
       }
-      const rect = row.getBoundingClientRect()
+      // Measure the one-row-tall box, not the `<li>`: an expanded directory's
+      // list item is as tall as its whole subtree, which would draw the editor
+      // across every visible child instead of over the row being renamed.
+      const rect = rowAnchor(row).getBoundingClientRect()
       setBox((previous) => {
         if (
           previous !== null
@@ -72,12 +75,21 @@ function useRowBox(path, revision) {
 /**
  * The hover `@` button.
  *
- * The button is mounted *inside* the hovered row (the row is a positioned list
- * item once the plugin marks it), not in a fixed overlay. Mounting it outside
- * meant the button appeared under the pointer, the pointer then counted as
- * having left the row, the button unmounted, and the cycle repeated — the
- * flicker that made the button impossible to click. As a child of the row the
- * pointer never leaves the row, so the hover is stable and clicks land.
+ * The button is mounted *inside* the hovered row, not in a fixed overlay.
+ * Mounting it outside meant the button appeared under the pointer, the pointer
+ * then counted as having left the row, the button unmounted, and the cycle
+ * repeated — the flicker that made the button impossible to click. As a child of
+ * the row the pointer never leaves the row, so the hover is stable and clicks
+ * land.
+ *
+ * The anchor is the row's own **row box** (the `div` that holds the entry's
+ * button and accessory), never the `<li>` that owns it. A tree row is
+ * `<li><div class=row>…</div><ul>children</ul></li>`, so the `<li>` grows to the
+ * height of every expanded descendant: anchoring to it and centering with
+ * `top: 50%` put the button halfway down the whole expanded subtree, which is
+ * why expanding a folder made the button jump away from the row under the
+ * pointer. The row box is exactly one row tall, so its centre is the row's
+ * centre no matter how many children are expanded below it.
  *
  * @param {object} props - component props.
  * @param {{ path: string } | null} props.entry - the hovered row.
@@ -101,10 +113,10 @@ function HoverAtButton({ entry, revision, onClick, t }) {
     const row = findRow(path)
     if (row === null) return undefined
 
-    // The row is a `li`; making it the offset parent keeps the button anchored
-    // through scroll without measuring.
-    row.style.position = 'relative'
-    row.dataset.dfxHover = 'true'
+    // Anchor on the row box, not the list item: see the note above.
+    const anchor = rowAnchor(row)
+    anchor.style.position = 'relative'
+    anchor.dataset.dfxHover = 'true'
 
     const button = document.createElement('button')
     button.type = 'button'
@@ -124,11 +136,11 @@ function HoverAtButton({ entry, revision, onClick, t }) {
       const current = entryRef.current
       clickRef.current(current === null ? { path } : current)
     })
-    row.appendChild(button)
+    anchor.appendChild(button)
     return () => {
       button.remove()
-      delete row.dataset.dfxHover
-      row.style.removeProperty('position')
+      delete anchor.dataset.dfxHover
+      anchor.style.removeProperty('position')
     }
     // Deliberately keyed only on the hovered path: the tree reuses the row
     // element for the same path, so rebuilding on every mutation is pure churn
@@ -136,6 +148,25 @@ function HoverAtButton({ entry, revision, onClick, t }) {
   }, [path, t])
 
   return null
+}
+
+/**
+ * The one-row-tall box inside a tree row.
+ *
+ * The official tree renders `<li data-files-entry…><div>…</div><ul>…</ul></li>`,
+ * so the first element child is the row itself and everything after it is the
+ * expanded subtree. Returning that child keeps the hover button pinned to the
+ * row; the list item is only the fallback for a row shape that has no such box.
+ *
+ * @param {HTMLElement} row - the `<li>` found by {@link findRow}.
+ * @returns {HTMLElement} the anchor box; the `<li>` itself when the row has no
+ *   separate box, which keeps the caller free of a null branch.
+ */
+function rowAnchor(row) {
+  for (const child of row.children) {
+    if (child instanceof HTMLElement && child.tagName !== 'UL') return child
+  }
+  return row
 }
 
 /**

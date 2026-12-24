@@ -2,9 +2,10 @@
  * dsh-file-extension — Host half.
  *
  * Registers the browser-facing HTTP routes that back the right Sidebar's file
- * context menu. Every route is authenticated through the deployment's browser
- * credential (`ctx.connection.requestRejection`), so a plugin route is exactly
- * as protected as an official one.
+ * context menu. Every route relies on the web server's own admission policy
+ * (the `required` default, satisfied by the Connection plugin's
+ * `webserver/authorize` listener), so a plugin route is exactly as protected as
+ * an official one — without this half re-implementing authentication.
  *
  * This half owns everything that needs Node: recycle-bin deletion, rename,
  * save-as copies, reading a file for the browser-download fallback, and the
@@ -52,9 +53,15 @@ function requestWantsForce(req) {
   }
 }
 
-/** Services this plugin needs. `webServer` and `connection` are optional so the
- * plugin stays inert (rather than throwing) in a composition without a browser. */
-export const inject = ['webServer', 'connection']
+/**
+ * Services this plugin needs.
+ *
+ * Only `webServer` is required: request authentication is the web server's own
+ * job (every route defaults to the `required` admission policy, which the
+ * Connection plugin satisfies through its `webserver/authorize` listener), so
+ * this half never authenticates anything itself.
+ */
+export const inject = ['webServer']
 
 /** Plugin display name, read by the Loader. */
 export const name = 'dsh-file-extension'
@@ -232,8 +239,7 @@ export function apply(ctx, config = {}) {
   }
 
   const webServer = ctx.get('webServer')
-  const connection = ctx.get('connection')
-  if (webServer === undefined || connection === undefined) {
+  if (webServer === undefined) {
     // No browser carrier in this composition: stay inert instead of throwing,
     // so a headless or API-only profile still boots with the plugin installed.
     return
@@ -282,35 +288,23 @@ export function apply(ctx, config = {}) {
   }
 
   /**
-   * Answer an untrusted request; true when it was already rejected.
+   * Wrap one route: method check, then the handler.
    *
-   * @param {import('node:http').IncomingMessage} req - the request.
-   * @param {import('node:http').ServerResponse} res - the response.
-   * @returns {boolean} whether the request was refused.
-   */
-  const rejected = (req, res) => {
-    let rejection
-    try {
-      rejection = connection.requestRejection(req)
-    } catch {
-      // A malformed request cannot be trusted either.
-      rejection = 403
-    }
-    if (rejection === undefined) return false
-    res.statusCode = rejection
-    res.end()
-    return true
-  }
-
-  /**
-   * Wrap one route: method check, authentication, then the handler.
+   * Authentication is NOT done here. Every route registered below omits `auth`,
+   * which defaults to the web server's `required` policy: the server admits the
+   * request only after its own `webserver/authorize` chain (the Connection
+   * plugin's credential verifier) has produced a live Peer, and answers 401/403
+   * itself otherwise. An earlier version of this plugin re-authenticated by
+   * calling `ctx.connection.requestRejection(req)`; that method no longer exists
+   * in the running harness, so the call threw on every request and the plugin's
+   * own catch-all turned it into a 403 — which is why every menu action and the
+   * update check failed with "unauthorized" no matter what the user did.
    *
    * @param {string} method - required HTTP method.
    * @param {(req: object, res: object) => Promise<void>} handler - the body.
    * @returns {(req: object, res: object) => Promise<void>} the wrapped handler.
    */
   const route = (method, handler) => async (req, res) => {
-    if (rejected(req, res)) return
     if (req.method !== method) {
       res.statusCode = 405
       res.setHeader('allow', method)

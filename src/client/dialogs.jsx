@@ -20,6 +20,8 @@ import { formatBytes } from './store.js'
  * @param {() => void} onCancel - Escape handler.
  */
 function useDialogBehavior(ref, onCancel) {
+  const onCancelRef = useRef(onCancel)
+  onCancelRef.current = onCancel
   useEffect(() => {
     const element = ref.current
     if (element === null) return
@@ -29,11 +31,11 @@ function useDialogBehavior(ref, onCancel) {
     )].filter((node) => node instanceof HTMLElement)
 
     // Focus the first sensible control: an input when there is one, so typing
-    // starts immediately, otherwise the primary action.
+    // starts immediately, otherwise the primary action. Selecting the text is
+    // left to rename-style editors, never done on every dialog re-render.
     const first = element.querySelector('input:not(:disabled)')
     if (first instanceof HTMLElement) {
       first.focus()
-      if (first instanceof HTMLInputElement) first.select()
     } else {
       const candidates = focusable()
       const primary = element.querySelector('[data-primary="true"], [data-danger="true"]')
@@ -45,7 +47,7 @@ function useDialogBehavior(ref, onCancel) {
       if (event.key === 'Escape') {
         event.preventDefault()
         event.stopPropagation()
-        onCancel()
+        onCancelRef.current()
         return
       }
       if (event.key !== 'Tab') return
@@ -66,7 +68,7 @@ function useDialogBehavior(ref, onCancel) {
       document.removeEventListener('keydown', onKeyDown, true)
       if (previouslyFocused instanceof HTMLElement) previouslyFocused.focus()
     }
-  }, [onCancel, ref])
+  }, [ref])
 }
 
 /**
